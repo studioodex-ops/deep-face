@@ -1,0 +1,17 @@
+venv/
+.venv/
+env/
+*.log
+outputs/
+uploads/
+__pycache__/
+*.py[cod]
+*$py.class
+.idea/
+.vscode/
+.DS_Store
+*.onnx
+*.pth
+models/
+Deep-Live-Cam/.git/
+nul
