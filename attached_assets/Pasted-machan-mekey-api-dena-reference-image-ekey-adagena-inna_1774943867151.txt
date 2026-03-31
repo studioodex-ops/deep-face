@@ -1,0 +1,41 @@
+machan mekey api dena reference image ekey adagena inna adumenma api dena video ekey motion eka denna puluwannam maru, AI වීඩියෝ හැදෙන්නේ "Diffusion" කියන ක්‍රමයට (noise එකක් ටිකෙන් ටික පැහැදිලි රූප බවට පත් කිරීමෙන්). හැබැයි Motion Control වලදී මේ ක්‍රියාවලියට තවත් අමතර කෑල්ලක් එකතු වෙනවා:
+
+Image Segmentation (වෙන් කර හඳුනාගැනීම): මුලින්ම අපි දෙන පින්තූරේ තියෙන දේවල් AI මොඩල් එකෙන් අඳුරගන්නවා (මේක කාර් එකක්, මේක ගහක්, මේක මනුස්සයෙක් කියලා).
+
+Trajectory Conditioning (ගමන් පථය ලබා දීම): අපි UI එකේ අඳින ඊතලය (Path) ගත්තම, AI එක ඒක ගණනය කරනවා ඊළඟට එන ෆ්‍රේම්ස් 100 ඇතුළත අර තෝරපු ඔබ්ජෙක්ට් එක කොහොමද පිහිටන්න ඕනේ කියලා.
+
+3D Spatial Understanding (ත්‍රිමාණ අවකාශය තේරුම් ගැනීම): මේක තමයි Kling එකේ තියෙන පට්ටම කෑල්ල. ඔබ්ජෙක්ට් එකක් ඉස්සරහට යද්දී ඒකේ සයිස් එක ලොකු වෙනවා (Perspective) සහ වෙනත් දේවල් වලට පිටිපස්සෙන් යද්දී හැංගෙනවා (Occlusion) කියන එක Kling එකේ AI මොඩල් එකට තේරෙනවා.
+
+🚀 Kling 3.0 Motion Control එකේ ප්‍රධාන Features
+මේ ටූල් එක පාවිච්චි කරලා යූසර් කෙනෙක්ට කරන්න පුළුවන් ප්‍රධාන දේවල් ටික මෙන්න මේවායි:
+
+Brush Tool & Path Drawing (පින්සල සහ පාර): වීඩියෝ එකේ තියෙන ඕනෑම දෙයක් (උදා: වලාකුළක්, වාහනයක්) Brush එකෙන් පාට කරලා, ඒක යන්න ඕනේ දිශාව ඊතලයකින් අඳින්න පුළුවන්.
+
+Multi-Object Control (කීපයක් එකවර හැසිරවීම): එකම වීඩියෝ එකේ අයිතම කීපයකට වෙන වෙනම Paths දෙන්න පුළුවන්. උදාහරණයක් විදියට, කෝච්චියක් ඉස්සරහට එද්දී, අහසේ තියෙන කුරුල්ලෙක් හරහට පියඹලා යන්න වගේ වෙනස් චලනයන් 6ක් විතර එකවර දෙන්න පුළුවන්.
+
+Speed Dynamics (වේගය පාලනය): අපි අඳින ඉරේ (Path එකේ) දිග අනුව ඔබ්ජෙක්ට් එකේ වේගය තීරණය වෙනවා. දිග ඉරක් ඇන්දොත් ඒක වේගෙන් යනවා, කොට ඉරක් ඇන්දොත් හිමින් යනවා.
+
+Camera Motions (කැමරා හැසිරවීම): ඔබ්ජෙක්ට් විතරක් නෙවෙයි, මුළු වීඩියෝ එකේම කැමරාව යන විදිය කන්ට්‍රෝල් කරන්න වෙනම පැනල් එකක් තියෙනවා. මේකෙන් Pan (වමට/දකුණට), Tilt (උඩට/පහළට), Zoom In/Out, සහ Roll වෙන විදිය හරියටම දෙන්න පුළුවන්. mportant for AI Generation: Make sure the AI model utilizes the alpha_mask_image to isolate the subject. The generated video must maintain strict Character Consistency and Clothing Details from the base_image. Only the masked subject should adhere to the trajectory_vectors for motion, while the unmasked background remains static. Phase 1: Frontend Architecture (යූසර්ට පේන හරිය)
+යූසර් කෙනෙක් ඇවිත් වැඩේ කරන්නේ මේක උඩ. මෙතන ප්‍රධානම දේ තමයි Canvas එක.
+
+Image Layer (Base Image): යූසර් අප්ලෝඩ් කරන පින්තූරය පෙන්වන ප්‍රධාන HTML5 <canvas> එක.
+
+Masking Tool (Brush): * යූසර් පින්සලෙන් චරිතය උඩ පාට කරනකොට, ඇතුළතින් තවත් කැන්වස් එකක් හැදෙනවා.
+
+මේකෙන් කරන්නේ Black & White Alpha Mask එකක් හදන එක. (චරිතය තියෙන තැන සුදු පාටයි, වටපිටාව කළු පාටයි). මේ Mask එක අත්‍යවශ්‍යයි AI එකට "මෙන්න මේ කෙනා විතරක් හොලවපන්" කියලා කියන්න.
+
+Trajectory Drawing (Path Tool):
+
+යූසර් ඊතලයක් අඳිනකොට, සිස්ටම් එක ඒකේ ඛණ්ඩාංක (Coordinates) සේව් කරගන්නවා. උදා: Point A (x:120, y:300) -> Point B (x:400, y:300).
+
+මේක නිකන්ම ඉරක් නෙවෙයි, මේකෙන් Vector දත්තයක් හැදෙනවා (දිශාව සහ දුර).
+
+Camera Controls: Pan, Tilt, Zoom වෙනස් කරන්න පුළුවන් Sliders. මේවගෙන් එන්නේ +1, -1 වගේ අගයන් (Values). Phase 2: The Data Payload (සර්වර් එකට යන දත්ත)
+"Generate" බටන් එක එබුවම, Frontend එකෙන් Backend එකට යන්නේ වීඩියෝවක් නෙවෙයි, මෙන්න මේ JSON Data පැකේජ් එක: {
+"base_image": "base64_string...",
+"mask_image": "base64_string...",
+"motion_vectors": [{"x1": 120, "y1": 300, "x2": 400, "y2": 300}],
+"camera_motion": {"pan": 0.5, "tilt": 0.0, "zoom": 1.2},
+"prompt": "man walking forward",
+"negative_prompt": "distorted, bad anatomy, changing clothes"
+}
