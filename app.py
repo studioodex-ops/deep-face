@@ -32,7 +32,7 @@ HTML = r"""
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Face Swap Video Studio — Free</title>
+<title>AI Face Swap Studio — Free</title>
 <style>
 :root {
   --bg: #080810;
@@ -168,18 +168,18 @@ body { background: var(--bg); color: var(--text); font-family: -apple-system, Bl
 <div class="header">
   <div class="header-icon">🎭</div>
   <div>
-    <div class="header-title">Face Swap Video Studio <span class="free-badge">100% FREE</span></div>
-    <div class="header-sub">Upload reference image + motion video → Get face-swapped HD video, chunk by chunk</div>
+    <div class="header-title">AI Face Swap Studio <span class="free-badge">100% FREE</span></div>
+    <div class="header-sub">Deep-learning face swap (InsightFace + inswapper) · Same engine as Deep-Live-Cam · Ultra-realistic HD output</div>
   </div>
 </div>
 
 <div class="main">
 
   <div class="tips">
-    <div class="tip"><strong>📸 Reference Image</strong>Clear frontal face photo — the face that will be applied to the video</div>
-    <div class="tip"><strong>🎬 Motion Video</strong>Any video — the body/motion stays, only the face is replaced</div>
-    <div class="tip"><strong>⏱ 10s Chunks</strong>Each chunk is processed &amp; downloadable separately — combine for long videos</div>
-    <div class="tip"><strong>🆓 100% Free</strong>Runs entirely on this server — no API costs, no limits</div>
+    <div class="tip"><strong>📸 Reference Image</strong>Clear frontal face photo — AI extracts your exact face embedding for ultra-realistic swap</div>
+    <div class="tip"><strong>🎬 Motion Video</strong>Any video — body, motion &amp; background stay unchanged, only the face is replaced with AI</div>
+    <div class="tip"><strong>🤖 AI Engine</strong>Uses InsightFace + inswapper_128 deep-learning model — same tech as Deep-Live-Cam</div>
+    <div class="tip"><strong>🆓 100% Free</strong>Runs entirely on-server — no Kling/Runway credits, no API costs, chunk by chunk</div>
   </div>
 
   <div id="errBox"></div>
@@ -439,29 +439,31 @@ def run_job(jid, ref_path, vid_path, chunk_dur, quality):
     try:
         import face_swap_engine as fse
 
+        if not fse.model_ready():
+            raise ValueError("AI model file not found. Please restart the server.")
+
         duration = fse.get_video_duration(vid_path)
         if duration <= 0:
             raise ValueError("Could not read video duration. Please use a valid MP4/MOV file.")
 
-        # build chunk list
         chunks = []
-        t = 0
+        t = 0.0
         while t < duration:
             end = min(t + chunk_dur, duration)
             chunks.append({"start": round(t, 1), "end": round(end, 1), "status": "pending", "path": None})
             t += chunk_dur
 
-        update_job(jid, chunks=chunks, status="running", message="Starting…")
+        update_job(jid, chunks=chunks, status="running",
+                   message="Loading AI face swap model (first run may take ~30s)…")
 
         completed_paths = []
 
         for i, chunk in enumerate(chunks):
-            out_name = os.path.join(job_dir(jid), f"chunk_{i:03d}.mp4")
+            out_path = os.path.join(job_dir(jid), f"chunk_{i:03d}.mp4")
             update_job(jid,
-                       message=f"Processing chunk {i+1} of {len(chunks)} ({chunk['start']}s–{chunk['end']}s)…",
+                       message=f"AI processing chunk {i+1}/{len(chunks)} ({chunk['start']}s–{chunk['end']}s)…",
                        progress=int((i / len(chunks)) * 90),
                        chunk_progress=0)
-
             chunks[i]["status"] = "processing"
             update_job(jid, chunks=list(chunks))
 
@@ -470,40 +472,26 @@ def run_job(jid, ref_path, vid_path, chunk_dur, quality):
                            chunk_progress=p,
                            progress=int(((idx + p) / total) * 90))
 
-            import face_swap_engine as fse2
             try:
-                fse2.process_chunk(ref_path, vid_path, out_name, chunk["start"], chunk_dur, progress_cb)
+                fse.process_chunk(ref_path, vid_path, out_path, chunk["start"], chunk_dur, progress_cb)
             except subprocess.CalledProcessError as e:
-                raise RuntimeError(f"ffmpeg error in chunk {i+1}: {e.stderr.decode()[:300]}")
-
-            # re-encode with quality
-            import subprocess
-            final_name = os.path.join(job_dir(jid), f"chunk_{i:03d}_final.mp4")
-            subprocess.run([
-                "ffmpeg", "-y", "-i", out_name,
-                "-c:v", "libx264", "-crf", str(quality),
-                "-preset", "fast", "-c:a", "copy",
-                final_name
-            ], check=True, capture_output=True)
-            if os.path.exists(out_name):
-                os.remove(out_name)
+                err = e.stderr.decode(errors="replace")[:400] if e.stderr else str(e)
+                raise RuntimeError(f"ffmpeg error in chunk {i+1}: {err}")
 
             chunks[i]["status"] = "done"
-            chunks[i]["path"] = final_name
-            completed_paths.append(final_name)
+            chunks[i]["path"] = out_path
+            completed_paths.append(out_path)
             update_job(jid, chunks=list(chunks), progress=int(((i + 1) / len(chunks)) * 90))
 
-        # combine
-        update_job(jid, message="Combining all chunks into final video…", progress=92)
+        update_job(jid, message="Combining all chunks into final video…", progress=94)
         combined_path = os.path.join(job_dir(jid), "final.mp4")
-        import face_swap_engine as fse3
         if len(completed_paths) == 1:
-            import shutil as sh
-            sh.copy(completed_paths[0], combined_path)
+            shutil.copy(completed_paths[0], combined_path)
         else:
-            fse3.combine_videos(completed_paths, combined_path)
+            fse.combine_videos(completed_paths, combined_path)
 
-        update_job(jid, status="done", progress=100, message="Done!", combined=combined_path, chunk_progress=1.0)
+        update_job(jid, status="done", progress=100, message="Done!",
+                   combined=combined_path, chunk_progress=1.0)
 
     except Exception as e:
         update_job(jid, status="error", error=str(e) + "\n" + traceback.format_exc())
