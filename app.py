@@ -1,649 +1,622 @@
-from flask import Flask, request, jsonify, render_template_string
+from flask import Flask, request, jsonify, send_file, render_template_string
 import os
-import jwt
+import threading
+import uuid
 import time
-import requests
-import base64
+import shutil
+import traceback
 
 app = Flask(__name__)
-app.config['MAX_CONTENT_LENGTH'] = 200 * 1024 * 1024  # 200MB
+app.config['MAX_CONTENT_LENGTH'] = 500 * 1024 * 1024  # 500MB
 
-KLING_BASE_URL = "https://api.klingai.com"
+JOBS_DIR = os.path.join(os.path.dirname(__file__), "jobs")
+os.makedirs(JOBS_DIR, exist_ok=True)
 
-
-def generate_token():
-    access_key = os.environ.get("KLING_ACCESS_KEY", "")
-    secret_key = os.environ.get("KLING_SECRET_KEY", "")
-    if not access_key or not secret_key:
-        return None
-    now = int(time.time())
-    payload = {
-        "iss": access_key,
-        "exp": now + 1800,
-        "nbf": now - 5
-    }
-    return jwt.encode(payload, secret_key, algorithm="HS256")
+# Job state: {job_id: {status, progress, message, chunks, combined_path, error}}
+jobs = {}
+jobs_lock = threading.Lock()
 
 
-def kling_headers():
-    token = generate_token()
-    if not token:
-        return None
-    return {
-        "Authorization": f"Bearer {token}",
-        "Content-Type": "application/json"
-    }
+def job_dir(jid):
+    return os.path.join(JOBS_DIR, jid)
 
 
-HTML = """
+def update_job(jid, **kwargs):
+    with jobs_lock:
+        jobs[jid].update(kwargs)
+
+
+HTML = r"""
 <!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Motion Capture Studio</title>
+<title>Face Swap Video Studio — Free</title>
 <style>
-  :root {
-    --bg: #0a0a0f;
-    --surface: #12121c;
-    --border: #1e1e30;
-    --accent: #7c3aed;
-    --accent2: #a855f7;
-    --text: #e2e8f0;
-    --muted: #64748b;
-    --success: #10b981;
-    --error: #ef4444;
-    --warning: #f59e0b;
-  }
-  * { box-sizing: border-box; margin: 0; padding: 0; }
-  body {
-    background: var(--bg);
-    color: var(--text);
-    font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif;
-    min-height: 100vh;
-  }
+:root {
+  --bg: #080810;
+  --surface: #10101e;
+  --card: #14142a;
+  --border: #1c1c38;
+  --accent: #7c3aed;
+  --accent2: #a855f7;
+  --green: #10b981;
+  --red: #ef4444;
+  --yellow: #f59e0b;
+  --text: #e2e8f0;
+  --muted: #64748b;
+}
+* { box-sizing: border-box; margin: 0; padding: 0; }
+body { background: var(--bg); color: var(--text); font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Roboto, sans-serif; min-height: 100vh; }
 
-  /* Header */
-  .header {
-    background: linear-gradient(135deg, #0a0a0f 0%, #12082a 100%);
-    border-bottom: 1px solid var(--border);
-    padding: 1.5rem 2rem;
-    display: flex;
-    align-items: center;
-    gap: 1rem;
-  }
-  .header-logo { font-size: 2rem; }
-  .header-title { font-size: 1.6rem; font-weight: 700; background: linear-gradient(90deg, #a855f7, #60a5fa); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
-  .header-sub { font-size: 0.85rem; color: var(--muted); margin-top: 2px; }
+.header {
+  background: linear-gradient(135deg, #080810 0%, #13082a 100%);
+  border-bottom: 1px solid var(--border);
+  padding: 1.2rem 2rem;
+  display: flex; align-items: center; gap: 1rem;
+}
+.header-icon { font-size: 2rem; }
+.header-title { font-size: 1.5rem; font-weight: 800; background: linear-gradient(90deg, #a855f7, #60a5fa); -webkit-background-clip: text; -webkit-text-fill-color: transparent; }
+.header-sub { font-size: 0.8rem; color: var(--muted); margin-top: 2px; }
+.free-badge { background: var(--green); color: #fff; font-size: 0.7rem; font-weight: 700; padding: 2px 8px; border-radius: 99px; margin-left: 8px; vertical-align: middle; }
 
-  /* Status banner */
-  .status-banner {
-    padding: 0.75rem 2rem;
-    font-size: 0.85rem;
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-  }
-  .status-banner.ok { background: rgba(16, 185, 129, 0.1); border-bottom: 1px solid rgba(16, 185, 129, 0.2); color: var(--success); }
-  .status-banner.warn { background: rgba(245, 158, 11, 0.1); border-bottom: 1px solid rgba(245, 158, 11, 0.2); color: var(--warning); }
+.main { max-width: 1000px; margin: 0 auto; padding: 2rem 1.5rem; }
 
-  /* Main layout */
-  .main { max-width: 1100px; margin: 0 auto; padding: 2rem; }
+/* Cards */
+.card { background: var(--card); border: 1px solid var(--border); border-radius: 14px; padding: 1.4rem; margin-bottom: 1.25rem; }
+.card-title { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.1em; color: var(--accent2); margin-bottom: 1rem; display: flex; align-items: center; gap: 0.5rem; }
+.step-badge { background: var(--accent); color: #fff; width: 22px; height: 22px; border-radius: 50%; display: flex; align-items: center; justify-content: center; font-size: 0.72rem; font-weight: 700; flex-shrink: 0; }
 
-  /* Step layout */
-  .steps-row {
-    display: grid;
-    grid-template-columns: 1fr 1fr;
-    gap: 1.5rem;
-    margin-bottom: 1.5rem;
-  }
-  @media (max-width: 700px) { .steps-row { grid-template-columns: 1fr; } }
+/* Upload zones */
+.upload-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+@media(max-width:640px) { .upload-grid { grid-template-columns: 1fr; } }
 
-  /* Card */
-  .card {
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 16px;
-    padding: 1.5rem;
-  }
-  .card-title {
-    font-size: 0.75rem;
-    font-weight: 700;
-    text-transform: uppercase;
-    letter-spacing: 0.1em;
-    color: var(--accent2);
-    margin-bottom: 0.75rem;
-    display: flex;
-    align-items: center;
-    gap: 0.5rem;
-  }
-  .step-num {
-    background: var(--accent);
-    color: #fff;
-    width: 22px; height: 22px;
-    border-radius: 50%;
-    display: flex; align-items: center; justify-content: center;
-    font-size: 0.75rem; font-weight: 700;
-    flex-shrink: 0;
-  }
+.dropzone {
+  border: 2px dashed var(--border); border-radius: 10px; padding: 1.5rem 1rem;
+  text-align: center; cursor: pointer; position: relative; min-height: 130px;
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  transition: all 0.2s;
+}
+.dropzone:hover, .dropzone.over { border-color: var(--accent); background: rgba(124,58,237,0.06); }
+.dropzone.done { border-color: var(--green); background: rgba(16,185,129,0.05); }
+.dropzone input[type=file] { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; height: 100%; }
+.dz-icon { font-size: 2rem; margin-bottom: 0.4rem; }
+.dz-label { font-size: 0.88rem; font-weight: 500; }
+.dz-hint { font-size: 0.75rem; color: var(--muted); margin-top: 0.2rem; }
+.dz-name { font-size: 0.8rem; color: var(--green); font-weight: 600; margin-top: 0.4rem; word-break: break-all; }
 
-  /* Drop zone */
-  .drop-zone {
-    border: 2px dashed var(--border);
-    border-radius: 12px;
-    padding: 2rem 1rem;
-    text-align: center;
-    cursor: pointer;
-    transition: all 0.2s;
-    position: relative;
-    min-height: 140px;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    justify-content: center;
-  }
-  .drop-zone:hover, .drop-zone.drag-over {
-    border-color: var(--accent);
-    background: rgba(124, 58, 237, 0.05);
-  }
-  .drop-zone.has-file { border-color: var(--success); background: rgba(16, 185, 129, 0.05); }
-  .drop-zone input[type=file] {
-    position: absolute; inset: 0;
-    opacity: 0; cursor: pointer; width: 100%; height: 100%;
-  }
-  .drop-icon { font-size: 2.5rem; margin-bottom: 0.5rem; }
-  .drop-label { font-size: 0.9rem; color: var(--text); font-weight: 500; }
-  .drop-hint { font-size: 0.78rem; color: var(--muted); margin-top: 0.25rem; }
-  .drop-file-name { font-size: 0.85rem; color: var(--success); font-weight: 600; margin-top: 0.5rem; word-break: break-all; }
+/* Preview */
+#imgPreview { width: 100%; max-height: 140px; object-fit: contain; border-radius: 8px; margin-top: 0.75rem; display: none; }
+#vidPreview { width: 100%; max-height: 140px; border-radius: 8px; margin-top: 0.75rem; display: none; }
 
-  /* Preview thumbnail */
-  .preview-thumb {
-    width: 100%; max-height: 160px;
-    object-fit: contain;
-    border-radius: 8px;
-    margin-top: 0.75rem;
-    display: none;
-  }
-  .preview-video {
-    width: 100%; max-height: 160px;
-    border-radius: 8px;
-    margin-top: 0.75rem;
-    display: none;
-  }
+/* Settings */
+.settings-row { display: flex; gap: 1rem; align-items: flex-start; flex-wrap: wrap; }
+.seg-group { flex: 1; min-width: 200px; }
+.seg-label { font-size: 0.8rem; color: var(--muted); margin-bottom: 0.4rem; }
+.seg { display: flex; gap: 0.4rem; }
+.seg-btn {
+  flex: 1; padding: 0.45rem 0.5rem; border: 1px solid var(--border); border-radius: 8px;
+  background: transparent; color: var(--muted); cursor: pointer; font-size: 0.82rem; font-weight: 600; transition: all 0.18s;
+}
+.seg-btn.active { background: var(--accent); border-color: var(--accent); color: #fff; }
 
-  /* Form elements */
-  label { font-size: 0.85rem; color: var(--muted); display: block; margin-bottom: 0.4rem; }
-  input[type=text], textarea, select {
-    width: 100%;
-    background: #0d0d18;
-    border: 1px solid var(--border);
-    color: var(--text);
-    border-radius: 8px;
-    padding: 0.6rem 0.85rem;
-    font-size: 0.9rem;
-    outline: none;
-    font-family: inherit;
-    transition: border-color 0.2s;
-  }
-  input[type=text]:focus, textarea:focus, select:focus { border-color: var(--accent); }
-  textarea { resize: vertical; min-height: 80px; }
-  .form-row { margin-bottom: 1rem; }
+/* Generate button */
+.btn-gen {
+  width: 100%; padding: 0.95rem; background: linear-gradient(135deg, var(--accent), var(--accent2));
+  border: none; border-radius: 12px; color: #fff; font-size: 1rem; font-weight: 800; cursor: pointer;
+  letter-spacing: 0.03em; transition: all 0.2s; margin-top: 0.25rem;
+}
+.btn-gen:hover { opacity: 0.9; box-shadow: 0 8px 24px rgba(124,58,237,0.4); }
+.btn-gen:disabled { opacity: 0.45; cursor: not-allowed; box-shadow: none; }
 
-  /* Segmented control */
-  .seg-control { display: flex; gap: 0.5rem; margin-bottom: 1rem; }
-  .seg-btn {
-    flex: 1;
-    padding: 0.5rem;
-    border: 1px solid var(--border);
-    border-radius: 8px;
-    background: transparent;
-    color: var(--muted);
-    cursor: pointer;
-    font-size: 0.82rem;
-    font-weight: 600;
-    transition: all 0.2s;
-  }
-  .seg-btn.active {
-    background: var(--accent);
-    border-color: var(--accent);
-    color: #fff;
-  }
+/* Progress section */
+#progressSection { display: none; }
+.progress-wrap { margin-bottom: 1.25rem; }
+.progress-header { display: flex; justify-content: space-between; align-items: center; margin-bottom: 0.4rem; }
+.progress-label { font-size: 0.85rem; font-weight: 600; }
+.progress-pct { font-size: 0.82rem; color: var(--accent2); font-weight: 700; }
+.bar-bg { background: var(--border); border-radius: 99px; height: 8px; overflow: hidden; }
+.bar-fill { height: 100%; background: linear-gradient(90deg, var(--accent), var(--accent2)); border-radius: 99px; transition: width 0.4s; width: 0%; }
+.status-msg { font-size: 0.82rem; color: var(--muted); margin-top: 0.3rem; }
 
-  /* Generate button */
-  .btn-generate {
-    width: 100%;
-    padding: 1rem;
-    background: linear-gradient(135deg, var(--accent), var(--accent2));
-    border: none;
-    border-radius: 12px;
-    color: #fff;
-    font-size: 1rem;
-    font-weight: 700;
-    cursor: pointer;
-    transition: all 0.2s;
-    margin-top: 0.5rem;
-    letter-spacing: 0.03em;
-  }
-  .btn-generate:hover { opacity: 0.9; transform: translateY(-1px); box-shadow: 0 8px 24px rgba(124,58,237,0.4); }
-  .btn-generate:disabled { opacity: 0.5; cursor: not-allowed; transform: none; box-shadow: none; }
+/* Chunks list */
+.chunks-title { font-size: 0.78rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); margin-bottom: 0.6rem; }
+.chunks-list { display: flex; flex-direction: column; gap: 0.5rem; }
+.chunk-item {
+  background: var(--surface); border: 1px solid var(--border); border-radius: 8px;
+  padding: 0.6rem 1rem; display: flex; align-items: center; justify-content: space-between; gap: 1rem;
+}
+.chunk-info { font-size: 0.82rem; display: flex; align-items: center; gap: 0.5rem; }
+.chunk-status { font-size: 0.75rem; font-weight: 700; }
+.chunk-status.done { color: var(--green); }
+.chunk-status.processing { color: var(--accent2); }
+.chunk-status.pending { color: var(--muted); }
+.chunk-status.error { color: var(--red); }
+.btn-dl-chunk {
+  padding: 0.35rem 0.75rem; background: var(--green); border: none; border-radius: 6px;
+  color: #fff; font-size: 0.78rem; font-weight: 700; cursor: pointer; text-decoration: none; white-space: nowrap;
+  transition: opacity 0.2s;
+}
+.btn-dl-chunk:hover { opacity: 0.85; }
 
-  /* Progress */
-  .progress-card {
-    display: none;
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 16px;
-    padding: 2rem;
-    text-align: center;
-    margin-bottom: 1.5rem;
-  }
-  .progress-card.visible { display: block; }
-  .spinner {
-    width: 56px; height: 56px;
-    border: 4px solid var(--border);
-    border-top-color: var(--accent2);
-    border-radius: 50%;
-    animation: spin 0.9s linear infinite;
-    margin: 0 auto 1rem;
-  }
-  @keyframes spin { to { transform: rotate(360deg); } }
-  .progress-title { font-size: 1.1rem; font-weight: 700; margin-bottom: 0.5rem; }
-  .progress-sub { color: var(--muted); font-size: 0.85rem; }
-  .progress-bar-wrap { background: var(--border); border-radius: 99px; height: 6px; margin: 1rem 0; overflow: hidden; }
-  .progress-bar { height: 100%; background: linear-gradient(90deg, var(--accent), var(--accent2)); border-radius: 99px; transition: width 0.5s; width: 0%; }
-  .progress-eta { color: var(--muted); font-size: 0.8rem; }
+/* Final video */
+#finalSection { display: none; }
+#finalVideo { width: 100%; border-radius: 12px; max-height: 480px; background: #000; }
+.btn-dl-final {
+  display: inline-flex; align-items: center; gap: 0.5rem;
+  margin-top: 1rem; padding: 0.75rem 1.5rem;
+  background: var(--green); border: none; border-radius: 10px;
+  color: #fff; font-size: 0.92rem; font-weight: 700; text-decoration: none; cursor: pointer; transition: opacity 0.2s;
+}
+.btn-dl-final:hover { opacity: 0.85; }
 
-  /* Result */
-  .result-card {
-    display: none;
-    background: var(--surface);
-    border: 1px solid var(--border);
-    border-radius: 16px;
-    padding: 2rem;
-    margin-bottom: 1.5rem;
-  }
-  .result-card.visible { display: block; }
-  .result-title { font-size: 1rem; font-weight: 700; color: var(--success); margin-bottom: 1rem; display: flex; align-items: center; gap: 0.5rem; }
-  .result-video { width: 100%; border-radius: 12px; background: #000; max-height: 500px; }
-  .btn-download {
-    display: inline-flex; align-items: center; gap: 0.5rem;
-    margin-top: 1rem;
-    padding: 0.75rem 1.5rem;
-    background: var(--success);
-    border: none; border-radius: 10px;
-    color: #fff; font-weight: 700; font-size: 0.9rem;
-    text-decoration: none;
-    cursor: pointer;
-    transition: opacity 0.2s;
-  }
-  .btn-download:hover { opacity: 0.85; }
+/* Error */
+#errBox { display: none; background: rgba(239,68,68,0.1); border: 1px solid rgba(239,68,68,0.3); border-radius: 10px; padding: 0.9rem 1.1rem; color: var(--red); font-size: 0.88rem; margin-bottom: 1rem; }
 
-  /* Error */
-  .error-box {
-    display: none;
-    background: rgba(239, 68, 68, 0.1);
-    border: 1px solid rgba(239,68,68,0.3);
-    border-radius: 12px;
-    padding: 1rem 1.25rem;
-    color: var(--error);
-    font-size: 0.9rem;
-    margin-bottom: 1.5rem;
-  }
-  .error-box.visible { display: block; }
+/* Tips */
+.tips { display: flex; gap: 0.75rem; margin-bottom: 1.25rem; flex-wrap: wrap; }
+.tip { flex: 1; min-width: 160px; background: rgba(124,58,237,0.07); border: 1px solid rgba(124,58,237,0.18); border-radius: 10px; padding: 0.75rem; font-size: 0.78rem; color: var(--muted); }
+.tip strong { color: var(--accent2); display: block; margin-bottom: 0.2rem; font-size: 0.82rem; }
 
-  /* Tips */
-  .tips { display: flex; gap: 1rem; margin-bottom: 1.5rem; flex-wrap: wrap; }
-  .tip {
-    flex: 1; min-width: 180px;
-    background: rgba(124,58,237,0.08);
-    border: 1px solid rgba(124,58,237,0.2);
-    border-radius: 10px;
-    padding: 0.85rem 1rem;
-    font-size: 0.8rem;
-    color: var(--muted);
-  }
-  .tip strong { color: var(--accent2); display: block; margin-bottom: 0.2rem; }
+/* Spinner */
+.spin { display: inline-block; width: 14px; height: 14px; border: 2px solid rgba(168,85,247,0.3); border-top-color: var(--accent2); border-radius: 50%; animation: spin 0.8s linear infinite; vertical-align: middle; margin-right: 4px; }
+@keyframes spin { to { transform: rotate(360deg); } }
 </style>
 </head>
 <body>
-
 <div class="header">
-  <div class="header-logo">🎭</div>
+  <div class="header-icon">🎭</div>
   <div>
-    <div class="header-title">Motion Capture Studio</div>
-    <div class="header-sub">Upload a reference image · Upload a motion video · Get your AI-generated result</div>
+    <div class="header-title">Face Swap Video Studio <span class="free-badge">100% FREE</span></div>
+    <div class="header-sub">Upload reference image + motion video → Get face-swapped HD video, chunk by chunk</div>
   </div>
 </div>
-
-{% if not has_keys %}
-<div class="status-banner warn">
-  ⚠️ Kling API keys are not configured. Please add KLING_ACCESS_KEY and KLING_SECRET_KEY in Secrets to enable generation.
-</div>
-{% else %}
-<div class="status-banner ok">
-  ✓ Kling API connected and ready
-</div>
-{% endif %}
 
 <div class="main">
 
-  <!-- Tips -->
   <div class="tips">
-    <div class="tip"><strong>📸 Reference Image</strong>Clear, full-body or face photo of the person whose appearance you want to use</div>
-    <div class="tip"><strong>🎬 Motion Video</strong>A video whose movements / motion will be applied to the reference person</div>
-    <div class="tip"><strong>✨ HD Quality</strong>Kling generates high-quality video preserving face & body details from your image</div>
-    <div class="tip"><strong>⏱ Processing Time</strong>Usually 2–5 minutes. The result will appear automatically</div>
+    <div class="tip"><strong>📸 Reference Image</strong>Clear frontal face photo — the face that will be applied to the video</div>
+    <div class="tip"><strong>🎬 Motion Video</strong>Any video — the body/motion stays, only the face is replaced</div>
+    <div class="tip"><strong>⏱ 10s Chunks</strong>Each chunk is processed &amp; downloadable separately — combine for long videos</div>
+    <div class="tip"><strong>🆓 100% Free</strong>Runs entirely on this server — no API costs, no limits</div>
   </div>
 
-  <!-- Error -->
-  <div class="error-box" id="errorBox"></div>
+  <div id="errBox"></div>
+
+  <!-- Upload -->
+  <div class="card">
+    <div class="card-title"><div class="step-badge">1</div> Upload Files</div>
+    <div class="upload-grid">
+      <div>
+        <div class="dropzone" id="imgZone">
+          <input type="file" id="imgFile" accept="image/*">
+          <div class="dz-icon">🖼️</div>
+          <div class="dz-label">Reference Image</div>
+          <div class="dz-hint">JPG · PNG · WEBP</div>
+          <div class="dz-name" id="imgName"></div>
+        </div>
+        <img id="imgPreview" alt="">
+      </div>
+      <div>
+        <div class="dropzone" id="vidZone">
+          <input type="file" id="vidFile" accept="video/*">
+          <div class="dz-icon">🎬</div>
+          <div class="dz-label">Motion Video</div>
+          <div class="dz-hint">MP4 · MOV · AVI — up to 500MB</div>
+          <div class="dz-name" id="vidName"></div>
+        </div>
+        <video id="vidPreview" controls muted></video>
+      </div>
+    </div>
+  </div>
+
+  <!-- Settings -->
+  <div class="card">
+    <div class="card-title"><div class="step-badge">2</div> Settings</div>
+    <div class="settings-row">
+      <div class="seg-group">
+        <div class="seg-label">Chunk duration</div>
+        <div class="seg">
+          <button class="seg-btn active" data-dur="10" onclick="selDur(this)">10 sec</button>
+          <button class="seg-btn" data-dur="20" onclick="selDur(this)">20 sec</button>
+          <button class="seg-btn" data-dur="30" onclick="selDur(this)">30 sec</button>
+        </div>
+      </div>
+      <div class="seg-group">
+        <div class="seg-label">Output quality</div>
+        <div class="seg">
+          <button class="seg-btn active" data-q="18" onclick="selQ(this)">High (HD)</button>
+          <button class="seg-btn" data-q="14" onclick="selQ(this)">Ultra HD</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Generate -->
+  <div class="card">
+    <div class="card-title"><div class="step-badge">3</div> Generate</div>
+    <button class="btn-gen" id="genBtn" onclick="startProcessing()">✨ Start Face Swap</button>
+  </div>
 
   <!-- Progress -->
-  <div class="progress-card" id="progressCard">
-    <div class="spinner"></div>
-    <div class="progress-title">Generating your video…</div>
-    <div class="progress-sub" id="progressSub">Submitting task to Kling AI</div>
-    <div class="progress-bar-wrap"><div class="progress-bar" id="progressBar"></div></div>
-    <div class="progress-eta" id="progressEta">This may take 2–5 minutes</div>
+  <div id="progressSection" class="card">
+    <div class="card-title">⚙️ Processing</div>
+
+    <div class="progress-wrap">
+      <div class="progress-header">
+        <span class="progress-label" id="overallLabel">Overall</span>
+        <span class="progress-pct" id="overallPct">0%</span>
+      </div>
+      <div class="bar-bg"><div class="bar-fill" id="overallBar"></div></div>
+      <div class="status-msg" id="statusMsg"><span class="spin"></span> Initialising…</div>
+    </div>
+
+    <div class="progress-wrap">
+      <div class="progress-header">
+        <span class="progress-label" id="chunkLabel">Current chunk</span>
+        <span class="progress-pct" id="chunkPct">—</span>
+      </div>
+      <div class="bar-bg"><div class="bar-fill" id="chunkBar"></div></div>
+    </div>
+
+    <div class="chunks-title">Chunks</div>
+    <div class="chunks-list" id="chunksList"></div>
   </div>
 
-  <!-- Result -->
-  <div class="result-card" id="resultCard">
-    <div class="result-title">✅ Generation Complete!</div>
-    <video class="result-video" id="resultVideo" controls autoplay loop></video>
+  <!-- Final result -->
+  <div id="finalSection" class="card">
+    <div class="card-title">✅ Complete — Full Video</div>
+    <video id="finalVideo" controls autoplay loop></video>
     <br>
-    <a class="btn-download" id="downloadBtn" target="_blank">⬇ Download Video</a>
+    <a class="btn-dl-final" id="dlFinal" href="#" target="_blank">⬇ Download Full Video</a>
   </div>
-
-  <form id="mainForm">
-    <div class="steps-row">
-      <!-- Step 1: Reference Image -->
-      <div class="card">
-        <div class="card-title"><div class="step-num">1</div> Reference Image</div>
-        <div class="drop-zone" id="imageZone">
-          <input type="file" id="referenceImage" name="reference_image" accept="image/*" required>
-          <div class="drop-icon">🖼️</div>
-          <div class="drop-label">Drop your reference image here</div>
-          <div class="drop-hint">JPG, PNG, WEBP — max 10MB</div>
-          <div class="drop-file-name" id="imageFileName"></div>
-        </div>
-        <img class="preview-thumb" id="imagePreview" alt="Preview">
-      </div>
-
-      <!-- Step 2: Motion Video -->
-      <div class="card">
-        <div class="card-title"><div class="step-num">2</div> Motion Video</div>
-        <div class="drop-zone" id="videoZone">
-          <input type="file" id="motionVideo" name="motion_video" accept="video/*" required>
-          <div class="drop-icon">🎬</div>
-          <div class="drop-label">Drop your motion video here</div>
-          <div class="drop-hint">MP4, MOV, AVI — max 100MB</div>
-          <div class="drop-file-name" id="videoFileName"></div>
-        </div>
-        <video class="preview-video" id="videoPreview" controls muted></video>
-      </div>
-    </div>
-
-    <!-- Step 3: Settings -->
-    <div class="card" style="margin-bottom:1.5rem;">
-      <div class="card-title"><div class="step-num">3</div> Generation Settings</div>
-
-      <div class="form-row">
-        <label>Model Quality</label>
-        <div class="seg-control">
-          <button type="button" class="seg-btn active" data-model="kling-v1-6" onclick="selectModel(this)">Kling v1.6 — Balanced</button>
-          <button type="button" class="seg-btn" data-model="kling-v2-master" onclick="selectModel(this)">Kling v2 Master — Best</button>
-        </div>
-      </div>
-
-      <div class="form-row">
-        <label>Duration</label>
-        <div class="seg-control">
-          <button type="button" class="seg-btn active" data-dur="5" onclick="selectDur(this)">5 seconds</button>
-          <button type="button" class="seg-btn" data-dur="10" onclick="selectDur(this)">10 seconds</button>
-        </div>
-      </div>
-
-      <div class="form-row">
-        <label>Motion prompt (optional) — describe the action, e.g. "dancing gracefully", "walking confidently"</label>
-        <textarea id="motionPrompt" placeholder="e.g. person dancing with arms raised, smooth natural movement..."></textarea>
-      </div>
-
-      <button type="submit" class="btn-generate" id="generateBtn">✨ Generate Motion Capture Video</button>
-    </div>
-  </form>
 
 </div>
 
 <script>
-  let selectedModel = "kling-v1-6";
-  let selectedDur = "5";
-  let taskId = null;
-  let pollInterval = null;
-  let pollStart = null;
+let chunkDur = 10;
+let quality = 18;
+let jobId = null;
+let pollTimer = null;
+let chunkData = [];
 
-  function selectModel(btn) {
-    document.querySelectorAll('[data-model]').forEach(b => b.classList.remove('active'));
-    btn.classList.add('active');
-    selectedModel = btn.dataset.model;
-  }
-  function selectDur(btn) {
-    document.querySelectorAll('[data-dur]').forEach(b => b.classList.remove('active'));
-    btn.classList.add('active');
-    selectedDur = btn.dataset.dur;
-  }
+function selDur(btn) {
+  document.querySelectorAll('[data-dur]').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  chunkDur = parseInt(btn.dataset.dur);
+}
+function selQ(btn) {
+  document.querySelectorAll('[data-q]').forEach(b => b.classList.remove('active'));
+  btn.classList.add('active');
+  quality = parseInt(btn.dataset.q);
+}
 
-  // Image drop zone
-  const imageInput = document.getElementById('referenceImage');
-  const imageZone = document.getElementById('imageZone');
-  imageInput.addEventListener('change', function() {
-    if (this.files[0]) {
-      const name = this.files[0].name;
-      document.getElementById('imageFileName').textContent = '✓ ' + name;
-      imageZone.classList.add('has-file');
-      const preview = document.getElementById('imagePreview');
-      preview.src = URL.createObjectURL(this.files[0]);
-      preview.style.display = 'block';
+// Image upload
+const imgInput = document.getElementById('imgFile');
+imgInput.addEventListener('change', () => {
+  const f = imgInput.files[0];
+  if (!f) return;
+  document.getElementById('imgName').textContent = '✓ ' + f.name;
+  document.getElementById('imgZone').classList.add('done');
+  const p = document.getElementById('imgPreview');
+  p.src = URL.createObjectURL(f); p.style.display = 'block';
+});
+// Video upload
+const vidInput = document.getElementById('vidFile');
+vidInput.addEventListener('change', () => {
+  const f = vidInput.files[0];
+  if (!f) return;
+  document.getElementById('vidName').textContent = '✓ ' + f.name;
+  document.getElementById('vidZone').classList.add('done');
+  const p = document.getElementById('vidPreview');
+  p.src = URL.createObjectURL(f); p.style.display = 'block';
+});
+
+// Drag over
+['imgZone','vidZone'].forEach(id => {
+  const el = document.getElementById(id);
+  el.addEventListener('dragover', e => { e.preventDefault(); el.classList.add('over'); });
+  el.addEventListener('dragleave', () => el.classList.remove('over'));
+  el.addEventListener('drop', () => el.classList.remove('over'));
+});
+
+function showErr(msg) {
+  const b = document.getElementById('errBox');
+  b.textContent = '❌ ' + msg;
+  b.style.display = 'block';
+  document.getElementById('genBtn').disabled = false;
+}
+
+function setOverall(pct, msg) {
+  document.getElementById('overallBar').style.width = pct + '%';
+  document.getElementById('overallPct').textContent = Math.round(pct) + '%';
+  if (msg !== undefined) document.getElementById('statusMsg').innerHTML = msg;
+}
+function setChunk(pct) {
+  document.getElementById('chunkBar').style.width = pct + '%';
+  document.getElementById('chunkPct').textContent = Math.round(pct) + '%';
+}
+
+function renderChunks(chunks) {
+  const list = document.getElementById('chunksList');
+  list.innerHTML = '';
+  chunks.forEach((c, i) => {
+    const item = document.createElement('div');
+    item.className = 'chunk-item';
+    let statusHtml = '';
+    let dlHtml = '';
+    if (c.status === 'done') {
+      statusHtml = '<span class="chunk-status done">✓ Done</span>';
+      dlHtml = `<a class="btn-dl-chunk" href="/download/chunk/${jobId}/${i}" target="_blank">⬇ Download</a>`;
+    } else if (c.status === 'processing') {
+      statusHtml = '<span class="chunk-status processing"><span class="spin"></span> Processing</span>';
+    } else if (c.status === 'error') {
+      statusHtml = '<span class="chunk-status error">✗ Error</span>';
+    } else {
+      statusHtml = '<span class="chunk-status pending">· Waiting</span>';
     }
+    item.innerHTML = `
+      <div class="chunk-info">
+        <span>Chunk ${i+1}</span>
+        <span style="color:var(--muted);font-size:0.75rem">${c.start}s – ${c.end}s</span>
+        ${statusHtml}
+      </div>
+      ${dlHtml}
+    `;
+    list.appendChild(item);
   });
-  ['dragover','dragenter'].forEach(e => imageZone.addEventListener(e, ev => { ev.preventDefault(); imageZone.classList.add('drag-over'); }));
-  ['dragleave','drop'].forEach(e => imageZone.addEventListener(e, () => imageZone.classList.remove('drag-over')));
+}
 
-  // Video drop zone
-  const videoInput = document.getElementById('motionVideo');
-  const videoZone = document.getElementById('videoZone');
-  videoInput.addEventListener('change', function() {
-    if (this.files[0]) {
-      const name = this.files[0].name;
-      document.getElementById('videoFileName').textContent = '✓ ' + name;
-      videoZone.classList.add('has-file');
-      const preview = document.getElementById('videoPreview');
-      preview.src = URL.createObjectURL(this.files[0]);
-      preview.style.display = 'block';
-    }
-  });
-  ['dragover','dragenter'].forEach(e => videoZone.addEventListener(e, ev => { ev.preventDefault(); videoZone.classList.add('drag-over'); }));
-  ['dragleave','drop'].forEach(e => videoZone.addEventListener(e, () => videoZone.classList.remove('drag-over')));
+async function startProcessing() {
+  const imgF = imgInput.files[0];
+  const vidF = vidInput.files[0];
+  if (!imgF || !vidF) { showErr('Please upload both a reference image and a motion video.'); return; }
 
-  function showError(msg) {
-    const box = document.getElementById('errorBox');
-    box.textContent = '❌ ' + msg;
-    box.classList.add('visible');
-    document.getElementById('progressCard').classList.remove('visible');
-    document.getElementById('generateBtn').disabled = false;
-    if (pollInterval) { clearInterval(pollInterval); pollInterval = null; }
-  }
+  document.getElementById('errBox').style.display = 'none';
+  document.getElementById('finalSection').style.display = 'none';
+  document.getElementById('genBtn').disabled = true;
+  document.getElementById('progressSection').style.display = 'block';
+  document.getElementById('chunksList').innerHTML = '';
+  setOverall(2, '<span class="spin"></span> Uploading files…');
+  setChunk(0);
 
-  function setProgress(pct, sub, eta) {
-    document.getElementById('progressBar').style.width = pct + '%';
-    if (sub) document.getElementById('progressSub').textContent = sub;
-    if (eta) document.getElementById('progressEta').textContent = eta;
-  }
+  const fd = new FormData();
+  fd.append('reference_image', imgF);
+  fd.append('motion_video', vidF);
+  fd.append('chunk_duration', chunkDur);
+  fd.append('quality', quality);
 
-  function showResult(videoUrl) {
-    document.getElementById('progressCard').classList.remove('visible');
-    const card = document.getElementById('resultCard');
-    card.classList.add('visible');
-    const vid = document.getElementById('resultVideo');
-    vid.src = videoUrl;
-    const dl = document.getElementById('downloadBtn');
-    dl.href = videoUrl;
-    document.getElementById('generateBtn').disabled = false;
-    if (pollInterval) { clearInterval(pollInterval); pollInterval = null; }
-  }
+  try {
+    const resp = await fetch('/api/start', { method: 'POST', body: fd });
+    const data = await resp.json();
+    if (!resp.ok || data.error) { showErr(data.error || 'Failed to start'); return; }
+    jobId = data.job_id;
+    chunkData = data.chunks;
+    renderChunks(chunkData);
+    pollTimer = setInterval(pollStatus, 2500);
+  } catch(e) { showErr('Network error: ' + e.message); }
+}
 
-  function pollStatus() {
-    if (!taskId) return;
-    const elapsed = Math.floor((Date.now() - pollStart) / 1000);
-    const pct = Math.min(90, 10 + elapsed * 0.4);
-    setProgress(pct, 'Processing... (' + elapsed + 's elapsed)', 'Generation usually takes 2–5 minutes');
+async function pollStatus() {
+  if (!jobId) return;
+  try {
+    const r = await fetch('/api/job/' + jobId);
+    const d = await r.json();
+    if (!r.ok) return;
 
-    fetch('/api/status/' + taskId)
-      .then(r => r.json())
-      .then(data => {
-        if (data.code !== 0) { showError(data.message || 'API error'); return; }
-        const task = data.data;
-        const status = task.task_status;
-        if (status === 'succeed') {
-          const works = task.task_result && task.task_result.videos;
-          if (works && works.length > 0) {
-            setProgress(100, 'Complete!');
-            showResult(works[0].url);
-          } else {
-            showError('Task succeeded but no video was returned.');
-          }
-        } else if (status === 'failed') {
-          showError('Generation failed: ' + (task.task_status_msg || 'Unknown error'));
-        }
-      })
-      .catch(err => showError('Network error while checking status: ' + err.message));
-  }
+    const { status, progress, chunk_progress, message, chunks, combined } = d;
 
-  document.getElementById('mainForm').addEventListener('submit', async function(e) {
-    e.preventDefault();
-    document.getElementById('errorBox').classList.remove('visible');
-    document.getElementById('resultCard').classList.remove('visible');
-    document.getElementById('generateBtn').disabled = true;
-    document.getElementById('progressCard').classList.add('visible');
-    setProgress(5, 'Uploading files…', 'Please wait');
+    setOverall(progress || 0, message ? '<span class="spin"></span> ' + message : undefined);
+    if (chunk_progress !== undefined) setChunk(chunk_progress * 100);
+    if (chunks) { chunkData = chunks; renderChunks(chunks); }
 
-    const fd = new FormData();
-    fd.append('reference_image', imageInput.files[0]);
-    fd.append('motion_video', videoInput.files[0]);
-    fd.append('prompt', document.getElementById('motionPrompt').value);
-    fd.append('model', selectedModel);
-    fd.append('duration', selectedDur);
-
-    try {
-      const resp = await fetch('/api/generate', { method: 'POST', body: fd });
-      const data = await resp.json();
-      if (!resp.ok || data.error) {
-        showError(data.error || 'Failed to start generation');
-        return;
+    if (status === 'done') {
+      clearInterval(pollTimer);
+      setOverall(100, '✅ Complete!');
+      document.getElementById('overallPct').textContent = '100%';
+      document.getElementById('chunkBar').style.width = '100%';
+      document.getElementById('chunkPct').textContent = '100%';
+      document.getElementById('genBtn').disabled = false;
+      if (combined) {
+        document.getElementById('finalSection').style.display = 'block';
+        document.getElementById('finalVideo').src = '/download/final/' + jobId;
+        document.getElementById('dlFinal').href = '/download/final/' + jobId;
       }
-      taskId = data.task_id;
-      pollStart = Date.now();
-      setProgress(10, 'Task submitted! Waiting for generation…', 'This may take 2–5 minutes');
-      pollInterval = setInterval(pollStatus, 5000);
-    } catch(err) {
-      showError('Network error: ' + err.message);
+    } else if (status === 'error') {
+      clearInterval(pollTimer);
+      showErr(d.error || 'Processing error');
     }
-  });
+  } catch(e) { /* ignore poll errors */ }
+}
 </script>
-
 </body>
 </html>
 """
 
 
+def run_job(jid, ref_path, vid_path, chunk_dur, quality):
+    try:
+        import face_swap_engine as fse
+
+        duration = fse.get_video_duration(vid_path)
+        if duration <= 0:
+            raise ValueError("Could not read video duration. Please use a valid MP4/MOV file.")
+
+        # build chunk list
+        chunks = []
+        t = 0
+        while t < duration:
+            end = min(t + chunk_dur, duration)
+            chunks.append({"start": round(t, 1), "end": round(end, 1), "status": "pending", "path": None})
+            t += chunk_dur
+
+        update_job(jid, chunks=chunks, status="running", message="Starting…")
+
+        completed_paths = []
+
+        for i, chunk in enumerate(chunks):
+            out_name = os.path.join(job_dir(jid), f"chunk_{i:03d}.mp4")
+            update_job(jid,
+                       message=f"Processing chunk {i+1} of {len(chunks)} ({chunk['start']}s–{chunk['end']}s)…",
+                       progress=int((i / len(chunks)) * 90),
+                       chunk_progress=0)
+
+            chunks[i]["status"] = "processing"
+            update_job(jid, chunks=list(chunks))
+
+            def progress_cb(p, idx=i, total=len(chunks)):
+                update_job(jid,
+                           chunk_progress=p,
+                           progress=int(((idx + p) / total) * 90))
+
+            import face_swap_engine as fse2
+            try:
+                fse2.process_chunk(ref_path, vid_path, out_name, chunk["start"], chunk_dur, progress_cb)
+            except subprocess.CalledProcessError as e:
+                raise RuntimeError(f"ffmpeg error in chunk {i+1}: {e.stderr.decode()[:300]}")
+
+            # re-encode with quality
+            import subprocess
+            final_name = os.path.join(job_dir(jid), f"chunk_{i:03d}_final.mp4")
+            subprocess.run([
+                "ffmpeg", "-y", "-i", out_name,
+                "-c:v", "libx264", "-crf", str(quality),
+                "-preset", "fast", "-c:a", "copy",
+                final_name
+            ], check=True, capture_output=True)
+            if os.path.exists(out_name):
+                os.remove(out_name)
+
+            chunks[i]["status"] = "done"
+            chunks[i]["path"] = final_name
+            completed_paths.append(final_name)
+            update_job(jid, chunks=list(chunks), progress=int(((i + 1) / len(chunks)) * 90))
+
+        # combine
+        update_job(jid, message="Combining all chunks into final video…", progress=92)
+        combined_path = os.path.join(job_dir(jid), "final.mp4")
+        import face_swap_engine as fse3
+        if len(completed_paths) == 1:
+            import shutil as sh
+            sh.copy(completed_paths[0], combined_path)
+        else:
+            fse3.combine_videos(completed_paths, combined_path)
+
+        update_job(jid, status="done", progress=100, message="Done!", combined=combined_path, chunk_progress=1.0)
+
+    except Exception as e:
+        update_job(jid, status="error", error=str(e) + "\n" + traceback.format_exc())
+
+
+import subprocess
+
+
 @app.route("/")
 def index():
-    has_keys = bool(os.environ.get("KLING_ACCESS_KEY") and os.environ.get("KLING_SECRET_KEY"))
-    return render_template_string(HTML, has_keys=has_keys)
+    return render_template_string(HTML)
 
 
-@app.route("/api/generate", methods=["POST"])
-def generate():
-    access_key = os.environ.get("KLING_ACCESS_KEY", "")
-    secret_key = os.environ.get("KLING_SECRET_KEY", "")
-    if not access_key or not secret_key:
-        return jsonify({"error": "Kling API keys are not configured. Please add KLING_ACCESS_KEY and KLING_SECRET_KEY in Secrets."}), 400
+@app.route("/api/start", methods=["POST"])
+def api_start():
+    ref_img = request.files.get("reference_image")
+    mot_vid = request.files.get("motion_video")
+    chunk_dur = int(request.form.get("chunk_duration", 10))
+    quality = int(request.form.get("quality", 18))
 
-    ref_image = request.files.get("reference_image")
-    motion_video = request.files.get("motion_video")
-    prompt = request.form.get("prompt", "")
-    model = request.form.get("model", "kling-v1-6")
-    duration = request.form.get("duration", "5")
+    if not ref_img or not mot_vid:
+        return jsonify({"error": "Both reference image and motion video are required."}), 400
 
-    if not ref_image:
-        return jsonify({"error": "Reference image is required"}), 400
-    if not motion_video:
-        return jsonify({"error": "Motion video is required"}), 400
+    jid = str(uuid.uuid4())[:8]
+    d = job_dir(jid)
+    os.makedirs(d, exist_ok=True)
 
-    image_bytes = ref_image.read()
-    image_b64 = base64.b64encode(image_bytes).decode()
+    ref_ext = os.path.splitext(ref_img.filename)[1] or ".jpg"
+    vid_ext = os.path.splitext(mot_vid.filename)[1] or ".mp4"
+    ref_path = os.path.join(d, "reference" + ref_ext)
+    vid_path = os.path.join(d, "motion" + vid_ext)
+    ref_img.save(ref_path)
+    mot_vid.save(vid_path)
 
-    video_bytes = motion_video.read()
-    video_b64 = base64.b64encode(video_bytes).decode()
-
-    now = int(time.time())
-    token_payload = {"iss": access_key, "exp": now + 1800, "nbf": now - 5}
-    token = jwt.encode(token_payload, secret_key, algorithm="HS256")
-    headers = {
-        "Authorization": f"Bearer {token}",
-        "Content-Type": "application/json"
-    }
-
-    payload = {
-        "model_name": model,
-        "image": image_b64,
-        "duration": duration,
-        "mode": "std",
-        "motion_video": video_b64,
-    }
-    if prompt:
-        payload["prompt"] = prompt
-
+    # quick check on video
     try:
-        resp = requests.post(
-            f"{KLING_BASE_URL}/v1/videos/image-to-video",
-            json=payload,
-            headers=headers,
-            timeout=60
-        )
-        result = resp.json()
+        import face_swap_engine as fse
+        dur = fse.get_video_duration(vid_path)
+        if dur <= 0:
+            return jsonify({"error": "Cannot read video. Please upload a valid MP4/MOV file."}), 400
     except Exception as e:
-        return jsonify({"error": f"Failed to reach Kling API: {str(e)}"}), 500
+        return jsonify({"error": str(e)}), 400
 
-    if resp.status_code != 200 or result.get("code") != 0:
-        msg = result.get("message", f"Kling API error (HTTP {resp.status_code})")
-        return jsonify({"error": msg}), 400
+    # build chunk info
+    chunks = []
+    t = 0.0
+    while t < dur:
+        end = min(t + chunk_dur, dur)
+        chunks.append({"start": round(t, 1), "end": round(end, 1), "status": "pending", "path": None})
+        t += chunk_dur
 
-    task_id = result["data"]["task_id"]
-    return jsonify({"task_id": task_id})
+    with jobs_lock:
+        jobs[jid] = {
+            "status": "running",
+            "progress": 0,
+            "chunk_progress": 0,
+            "message": "Uploading…",
+            "chunks": chunks,
+            "combined": None,
+            "error": None
+        }
+
+    t = threading.Thread(target=run_job, args=(jid, ref_path, vid_path, chunk_dur, quality), daemon=True)
+    t.start()
+
+    return jsonify({"job_id": jid, "chunks": chunks})
 
 
-@app.route("/api/status/<task_id>")
-def check_status(task_id):
-    access_key = os.environ.get("KLING_ACCESS_KEY", "")
-    secret_key = os.environ.get("KLING_SECRET_KEY", "")
-    if not access_key or not secret_key:
-        return jsonify({"code": -1, "message": "API keys not configured"}), 400
+@app.route("/api/job/<jid>")
+def api_job(jid):
+    with jobs_lock:
+        job = jobs.get(jid)
+    if not job:
+        return jsonify({"error": "Job not found"}), 404
+    result = {
+        "status": job["status"],
+        "progress": job["progress"],
+        "chunk_progress": job.get("chunk_progress", 0),
+        "message": job["message"],
+        "chunks": [{"start": c["start"], "end": c["end"], "status": c["status"]} for c in job["chunks"]],
+        "error": job.get("error"),
+        "combined": bool(job.get("combined"))
+    }
+    return jsonify(result)
 
-    now = int(time.time())
-    token_payload = {"iss": access_key, "exp": now + 1800, "nbf": now - 5}
-    token = jwt.encode(token_payload, secret_key, algorithm="HS256")
-    headers = {"Authorization": f"Bearer {token}"}
 
-    try:
-        resp = requests.get(
-            f"{KLING_BASE_URL}/v1/videos/image-to-video/{task_id}",
-            headers=headers,
-            timeout=15
-        )
-        return jsonify(resp.json())
-    except Exception as e:
-        return jsonify({"code": -1, "message": str(e)}), 500
+@app.route("/download/chunk/<jid>/<int:idx>")
+def dl_chunk(jid, idx):
+    with jobs_lock:
+        job = jobs.get(jid)
+    if not job:
+        return "Job not found", 404
+    chunks = job["chunks"]
+    if idx >= len(chunks) or chunks[idx]["status"] != "done":
+        return "Chunk not ready", 404
+    path = chunks[idx]["path"]
+    if not path or not os.path.exists(path):
+        return "File not found", 404
+    return send_file(path, mimetype="video/mp4",
+                     download_name=f"chunk_{idx+1}.mp4", as_attachment=True)
+
+
+@app.route("/download/final/<jid>")
+def dl_final(jid):
+    with jobs_lock:
+        job = jobs.get(jid)
+    if not job or not job.get("combined"):
+        return "Not ready", 404
+    path = job["combined"]
+    if not os.path.exists(path):
+        return "File not found", 404
+    return send_file(path, mimetype="video/mp4",
+                     download_name="face_swap_final.mp4", as_attachment=True)
 
 
 @app.route("/health")
@@ -652,4 +625,4 @@ def health():
 
 
 if __name__ == "__main__":
-    app.run(host="0.0.0.0", port=5000, debug=False)
+    app.run(host="0.0.0.0", port=5000, debug=False, threaded=True)
