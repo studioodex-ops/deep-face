@@ -1,0 +1,59 @@
+Technical Prompt to the AI:
+Role: Act as a Senior Full-Stack AI Engineer and Computer Vision Expert. I need to build a web-based "AI Video Motion Control Software" similar to Kling AI 3.0.
+
+Core Concept: Users upload a static image, use a brush tool to mask a specific object, draw a trajectory arrow to define the motion vector, and the system generates a video based on these inputs.
+
+Please generate the code and architecture based on the following Action-Reaction workflows:
+
+1. Frontend UI & Canvas Interaction (Action -> Reaction):
+
+Action: User uploads an image.
+
+Reaction: The image is loaded onto an interactive HTML5 <canvas>.
+
+Action: User selects the "Brush Tool" and paints over a car in the image.
+
+Reaction: The canvas records the painted area and generates a transparent/black-and-white alpha mask overlay of the exact same resolution as the original image.
+
+Action: User selects the "Path Tool" and draws an arrow from the car to the edge of the image.
+
+Reaction: The system captures the spatial data: Starting coordinates (X1, Y1) and Ending coordinates (X2, Y2), along with the curve data if it's a curved line.
+
+Action: User adjusts a "Speed" slider.
+
+Reaction: The value (e.g., 1x, 2x) is stored as a variable to dictate motion speed.
+
+2. Data Payload & Backend Submission (Action -> Reaction):
+
+Action: User clicks "Generate Video".
+
+Reaction: The frontend packages the following into a JSON/FormData payload and sends it to the backend via POST request:
+
+base_image (Base64 or File)
+
+alpha_mask_image (Base64 - the brush area)
+
+trajectory_vectors (Array of X,Y coordinates)
+
+motion_speed (Integer/Float)
+
+camera_movement (Pan, Tilt, Zoom parameters)
+
+3. Backend & AI Processing (Action -> Reaction):
+
+Action: Backend (Python/FastAPI/Node.js) receives the payload.
+
+Reaction: It saves the images temporarily. It then sends this structured data to the Video Generation AI Model (e.g., Stable Video Diffusion with ControlNet, or an external API like Replicate/RunPod).
+
+Action: The AI generation takes 2-5 minutes.
+
+Reaction: The backend assigns a job_id and uses WebSockets or long-polling to send progress updates (10%, 50%, etc.) back to the frontend progress bar.
+
+4. Final Output:
+
+Action: Generation completes.
+
+Reaction: Backend returns the .mp4 video URL to the frontend, and the frontend plays it in a video player.
+
+Task for you (the AI):
+Please provide the initial boilerplate code for this. Start with the Frontend Canvas Logic (React or Vanilla JS) for the Brush tool and Arrow drawing tool, and show how the data payload is formatted when the user clicks generate.

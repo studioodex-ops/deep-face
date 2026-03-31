@@ -1,0 +1,28 @@
+Phase 3: AI Engine & ML Pipeline (මෙතන තමයි මැජික් එක වෙන්නේ)
+Kling 3.0 පාවිච්චි කරන්නේ උන්ගේම රහසිගත DiT (Diffusion Transformer) මොඩල් එකක්. හැබැයි ඔයා මේක තනියම හදනවා නම්, Open Source ලෝකේ තියෙන මේ දේවල් එකතු කරලා ඒ ප්‍රතිඵලයම ගන්න පුළුවන්:
+
+The Base Model (Video Generation): Stable Video Diffusion (SVD) හෝ AnimateDiff වගේ මොඩල් එකක් බේස් එක විදියට ගන්න ඕනේ.
+
+Motion Control Adapter (DragNUWA / MotionCtrl): අර යූසර් ඇඳපු ඊතල (Motion Vectors) ටික AI එකට තේරෙන Optical Flow එකක් බවට පත් කරන්නේ මේකෙන්. මේකෙන් තමයි චරිතය ඊතලේ දිශාවට යන්නේ.
+
+Attention Masking (The Secret to Static Backgrounds): අර Black & White Mask එක AI එකේ Cross-Attention ලේයර්ස් වලට දෙනවා. එතකොට AI එක දන්නවා අර සුදු පාටින් තියෙන චරිතය විතරක් render කරන්නත්, කළු පාටින් තියෙන ගස්, ගෙවල් ටික original පින්තූරෙන් ඒ විදියටම (Static) තියාගන්නත්.
+
+IP-Adapter / FaceID (Character Consistency): චරිතයේ මූණයි, ඇඳුමෙයි හැඩය වෙනස් වෙන්නේ නැතුව තියාගන්න පාවිච්චි කරන ටෙක්නොලොජි එක. මේකෙන් original පින්තූරෙයි, හැදෙන වීඩියෝ එකෙයි සමානකම 100% ක් තියාගන්නවා.
+
+⚙️ Phase 4: Backend Infrastructure (සර්වර් එක)
+මේක Face Swap කරනවා වගේ තත්පරෙන් දෙකෙන් වෙන වැඩක් නෙවෙයි. AI Video Processing වලට ලොකු GPU පවර් එකක් ඕනේ.
+
+GPU Servers: ඔයාට මේක Run කරන්න RunPod, Vast.ai, හෝ AWS EC2 වගේ එකකින් GPU ඉන්ස්ටන්ස් එකක් (උදා: RTX 4090 හෝ A100) ගන්න වෙනවා.
+
+Queue System (Redis / Celery): යූසර්ස්ලා 10ක් එකපාර "Generate" එබුවොත් සර්වර් එක ක්‍රෑෂ් වෙනවා. ඒ නිසා පෝලිමක් (Queue) හදන්න ඕනේ. එකින් එක තමයි ප්‍රොසෙස් වෙන්නේ.
+
+WebSockets: වීඩියෝ එක හැදෙන්න විනාඩි 2-3ක් යන නිසා, ඒ කාලය ඇතුළත "Processing 10%... 40%... 80%" කියලා යූසර්ගේ තිරයේ පෙන්වන්න WebSockets පාවිච්චි කරන්න ඕනේ. (ඔයාගේ Replit ඇප් එකේ වගේමයි).
+
+Cloud Storage (AWS S3 / Firebase Storage): හැදෙන .mp4 ෆයිල් එක සර්වර් එකේ තියාගන්නේ නැතුව කෙලින්ම Storage Bucket එකකට යවලා, ඒ ලින්ක් එක යූසර්ට දෙනවා.
+
+💡 යථාර්ථය සහ ඊළඟ පියවර (Candor & Reality Check)
+මචං, මම බොරු කියන්නේ නෑ, Kling එකක් මුල ඉඳන්ම (From scratch) ට්‍රේන් කරනවා කියන්නේ මිලියන ගාණක් ඩොලර් යන වැඩක්. හැබැයි ඉන්ඩි ඩෙවලොපර් (Indie Developer) කෙනෙක් විදියට ඔයාට කරන්න පුළුවන් සුපිරිම දේ තමයි:
+
+අර මම කිව්ව SVD + MotionCtrl + IP-Adapter කියන Open Source කෑලි ටික RunPod එකක අටවලා (Deploy කරලා), ඒකට අර Frontend එක කනෙක්ට් කරන එක.
+
+එහෙමත් නැත්නම් දැනටමත් තියෙන API එකක් (Runway Gen-3 API හෝ Luma API වගේ) පාවිච්චි කරලා, යූසර්ට පේන Frontend එක විතරක් ඔයාගේ විදියට ලස්සනට (අර Motion Brush එකත් එක්ක) හදන එක.

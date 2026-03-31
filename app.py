@@ -32,7 +32,7 @@ HTML = r"""
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>AI Face Swap Studio — Free</title>
+<title>AI Character Transfer Studio — Free</title>
 <style>
 :root {
   --bg: #080810;
@@ -168,18 +168,18 @@ body { background: var(--bg); color: var(--text); font-family: -apple-system, Bl
 <div class="header">
   <div class="header-icon">🎭</div>
   <div>
-    <div class="header-title">AI Face Swap Studio <span class="free-badge">100% FREE</span></div>
-    <div class="header-sub">Deep-learning face swap (InsightFace + inswapper) · Same engine as Deep-Live-Cam · Ultra-realistic HD output</div>
+    <div class="header-title">AI Character Transfer Studio <span class="free-badge">100% FREE</span></div>
+    <div class="header-sub">Full-body character transfer · Reference person's face, skin, clothes &amp; body → video · Background preserved · Motion-matched</div>
   </div>
 </div>
 
 <div class="main">
 
   <div class="tips">
-    <div class="tip"><strong>📸 Reference Image</strong>Clear frontal face photo — AI extracts your exact face embedding for ultra-realistic swap</div>
-    <div class="tip"><strong>🎬 Motion Video</strong>Any video — body, motion &amp; background stay unchanged, only the face is replaced with AI</div>
-    <div class="tip"><strong>🤖 AI Engine</strong>Uses InsightFace + inswapper_128 deep-learning model — same tech as Deep-Live-Cam</div>
-    <div class="tip"><strong>🆓 100% Free</strong>Runs entirely on-server — no Kling/Runway credits, no API costs, chunk by chunk</div>
+    <div class="tip"><strong>📸 Character Image</strong>Full-body or portrait photo — face, skin color, clothes &amp; body details all transfer to the video</div>
+    <div class="tip"><strong>🎬 Motion Video</strong>The video's motion drives the output — background stays, reference character replaces the person</div>
+    <div class="tip"><strong>🤖 AI Pipeline</strong>Background removal → Pose-driven TPS warping → InsightFace face enhancement — fully local</div>
+    <div class="tip"><strong>🆓 100% Free</strong>Like Kling 3.0 Motion Control but free — processes chunk by chunk, download as you go</div>
   </div>
 
   <div id="errBox"></div>
@@ -192,8 +192,8 @@ body { background: var(--bg); color: var(--text); font-family: -apple-system, Bl
         <div class="dropzone" id="imgZone">
           <input type="file" id="imgFile" accept="image/*">
           <div class="dz-icon">🖼️</div>
-          <div class="dz-label">Reference Image</div>
-          <div class="dz-hint">JPG · PNG · WEBP</div>
+          <div class="dz-label">Character Image</div>
+          <div class="dz-hint">Full-body or portrait · JPG · PNG · WEBP</div>
           <div class="dz-name" id="imgName"></div>
         </div>
         <img id="imgPreview" alt="">
@@ -236,7 +236,7 @@ body { background: var(--bg); color: var(--text); font-family: -apple-system, Bl
   <!-- Generate -->
   <div class="card">
     <div class="card-title"><div class="step-badge">3</div> Generate</div>
-    <button class="btn-gen" id="genBtn" onclick="startProcessing()">✨ Start Face Swap</button>
+    <button class="btn-gen" id="genBtn" onclick="startProcessing()">✨ Start Character Transfer</button>
   </div>
 
   <!-- Progress -->
@@ -454,7 +454,7 @@ def run_job(jid, ref_path, vid_path, chunk_dur, quality):
             t += chunk_dur
 
         update_job(jid, chunks=chunks, status="running",
-                   message="Loading AI face swap model (first run may take ~30s)…")
+                   message="Preparing AI pipeline (first run downloads models ~200MB, please wait)…")
 
         completed_paths = []
 
